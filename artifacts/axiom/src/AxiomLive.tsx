@@ -30,15 +30,14 @@ MSTR: { name: "MicroStrategy",sector: "Bitcoin Proxy",  color: "#ff8800" },
 
 const TICKERS = Object.keys(UNIVERSE);
 const INITIAL_CASH = 100000;
-const CLAUDE_API = "https://api.anthropic.com/v1/messages";
-const MODEL = "claude-sonnet-4-20250514";
+const MODEL = "claude-sonnet-4-6";
 
 // ── Data fetchers ──────────────────────────────────────────────────────
 
 async function fetchYahooQuote(ticker: string) {
 try {
-const url = "https://query1.finance.yahoo.com/v8/finance/chart/" + ticker + "?interval=1d&range=5d";
-const r = await fetch(url, { headers: { Accept: "application/json" } });
+const url = "/api/yahoo/quote/" + ticker;
+const r = await fetch(url);
 if (!r.ok) return null;
 const d = await r.json();
 const meta = d && d.chart && d.chart.result && d.chart.result[0] && d.chart.result[0].meta;
@@ -56,8 +55,8 @@ return null;
 
 async function fetchYahooHistory(ticker: string, range: string, interval: string) {
 try {
-const url = "https://query1.finance.yahoo.com/v8/finance/chart/" + ticker + "?interval=" + interval + "&range=" + range;
-const r = await fetch(url, { headers: { Accept: "application/json" } });
+const url = "/api/yahoo/history/" + ticker + "?range=" + range + "&interval=" + interval;
+const r = await fetch(url);
 if (!r.ok) return null;
 const d = await r.json();
 const res = d && d.chart && d.chart.result && d.chart.result[0];
@@ -78,8 +77,8 @@ return null;
 
 async function fetchYahooNews(ticker: string) {
 try {
-const url = "https://query1.finance.yahoo.com/v1/finance/search?q=" + ticker + "&newsCount=10&enableFuzzyQuery=false";
-const r = await fetch(url, { headers: { Accept: "application/json" } });
+const url = "/api/yahoo/news/" + ticker;
+const r = await fetch(url);
 if (!r.ok) return [];
 const d = await r.json();
 const news = (d && d.news) || [];
@@ -99,14 +98,14 @@ return [];
 }
 
 async function callClaude(system: string, user: string, maxTok?: number) {
-const r = await fetch(CLAUDE_API, {
+const r = await fetch("/api/claude", {
 method: "POST",
 headers: { "Content-Type": "application/json" },
-body: JSON.stringify({ model: MODEL, max_tokens: maxTok || 900, system: system, messages: [{ role: "user", content: user }] }),
+body: JSON.stringify({ model: MODEL, system, user, maxTok: maxTok || 900 }),
 });
 const d = await r.json();
-if (d.error) throw new Error(d.error.message);
-return (d.content || []).filter(function(b: any) { return b.type === "text"; }).map(function(b: any) { return b.text; }).join("");
+if (d.error) throw new Error(d.error);
+return d.text || "";
 }
 
 function parseJSON(text: string) {
