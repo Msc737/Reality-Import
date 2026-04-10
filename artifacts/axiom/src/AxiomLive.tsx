@@ -711,9 +711,12 @@ const [commentary,   setCommentary]   = useState("Awaiting market data…");
 const [regime,       setRegime]       = useState("-");
 const [heat,         setHeat]         = useState(0);
 const [decisions,    setDecisions]    = useState<any[]>([]);
-const [portfolio,    setPortfolio]    = useState<any>({
-cash: INITIAL_CASH, positions: {}, trades: [],
-pnlHistory: [{ t: Date.now(), v: INITIAL_CASH }],
+const [portfolio,    setPortfolio]    = useState<any>(function() {
+try {
+  const saved = localStorage.getItem("axiom_portfolio");
+  if (saved) return JSON.parse(saved);
+} catch (_e) {}
+return { cash: INITIAL_CASH, positions: {}, trades: [], pnlHistory: [{ t: Date.now(), v: INITIAL_CASH }] };
 });
 const [memory,       setMemory]       = useState<Record<string, any>>({});
 const [tab,          setTab]          = useState("live");
