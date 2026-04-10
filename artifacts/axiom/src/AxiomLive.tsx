@@ -68,7 +68,7 @@ const highs: number[]  = q.high  || [];
 const lows: number[]   = q.low   || [];
 const vols: number[]   = q.volume|| [];
 return timestamps
-.map(function(t, i) { return { t: t * 1000, c: closes[i], h: highs[i], l: lows[i], v: vols[i] }; })
+.map(function(t, i) { return { t: t * 1000, o: (q.open || [])[i], c: closes[i], h: highs[i], l: lows[i], v: vols[i] }; })
 .filter(function(b) { return b.c != null; });
 } catch (_e) {
 return null;
@@ -363,111 +363,257 @@ DEPLOY AXIOM
 );
 }
 
+// ── EMA helper ─────────────────────────────────────────────────────────
+
+function computeEma(prices: number[], period: number): number[] {
+  const k = 2 / (period + 1);
+  const result: number[] = new Array(prices.length).fill(0);
+  let seed = 0, count = 0;
+  for (let i = 0; i < Math.min(period, prices.length); i++) { seed += prices[i]; count++; }
+  let prev = seed / count;
+  for (let i = 0; i < prices.length; i++) {
+    if (i < period - 1) { result[i] = prices[i]; }
+    else if (i === period - 1) { result[i] = prev; }
+    else { prev = prices[i] * k + prev * (1 - k); result[i] = prev; }
+  }
+  return result;
+}
+
 // ── Interactive chart canvas ───────────────────────────────────────────
 
-function InteractiveChart(props: { bars: any[]; color?: string; height?: number }) {
-const bars   = props.bars   || [];
-const color  = props.color  || "#00ff88";
-const height = props.height || 260;
-const ref = useRef<HTMLCanvasElement>(null);
+function InteractiveChart(props: { bars: any[]; color?: string; height?: number; showEmas?: boolean }) {
+const bars      = props.bars      || [];
+const color     = props.color     || "#00ff88";
+const height    = props.height    || 340;
+const showEmas  = props.showEmas  !== false;
+const ref       = useRef<HTMLCanvasElement>(null);
 const [hov, setHov] = useState<number | null>(null);
 
 useEffect(function() {
 const cv = ref.current;
 if (!cv || bars.length < 2) return;
 const ctx = cv.getContext("2d")!;
-const W = cv.offsetWidth || 800;
+const W = cv.offsetWidth || 900;
 cv.width = W; cv.height = height;
 ctx.clearRect(0, 0, W, height);
-const pL = 62, pR = 14, pT = 16, pB = 40;
-const cw = W - pL - pR, ch = height - pT - pB;
-const prices = bars.map(function(b) { return b.c; });
-const mn = Math.min.apply(null, prices);
-const mx = Math.max.apply(null, prices);
-const rng = mx - mn || 1;
-function px(i: number) { return pL + (i / (bars.length - 1)) * cw; }
-function py(v: number) { return pT + ch - ((v - mn) / rng) * ch; }
 
-// grid
-for (let gi = 0; gi <= 5; gi++) {
-  const v = mn + (rng / 5) * gi;
+const pL = 72, pR = 8, pT = 14, pB = 36;
+const volH = 52, gap = 6;
+const priceH = height - pT - pB - volH - gap;
+const cw = W - pL - pR;
+const n = bars.length;
+
+const closes = bars.map(function(b) { return b.c; });
+const highs  = bars.map(function(b) { return b.h || b.c; });
+const lows   = bars.map(function(b) { return b.l || b.c; });
+const vols   = bars.map(function(b) { return b.v || 0; });
+
+const mn  = Math.min.apply(null, lows)  * 0.9982;
+const mx  = Math.max.apply(null, highs) * 1.0018;
+const rng = mx - mn || 1;
+
+function px(i: number): number { return pL + (i / Math.max(n - 1, 1)) * cw; }
+function py(v: number): number { return pT + priceH - ((v - mn) / rng) * priceH; }
+
+// background
+ctx.fillStyle = "#020509";
+ctx.fillRect(0, 0, W, height);
+
+// horizontal gridlines (10 levels)
+for (let gi = 0; gi <= 10; gi++) {
+  const v = mn + (rng / 10) * gi;
   const y = py(v);
-  ctx.strokeStyle = "#0a1428"; ctx.lineWidth = 1; ctx.setLineDash([3, 5]);
+  ctx.strokeStyle = gi % 5 === 0 ? "#0e1e36" : "#08111f";
+  ctx.lineWidth = 1; ctx.setLineDash([]);
   ctx.beginPath(); ctx.moveTo(pL, y); ctx.lineTo(W - pR, y); ctx.stroke();
-  ctx.fillStyle = "#1e3a60"; ctx.font = "9px 'JetBrains Mono',monospace"; ctx.textAlign = "right";
+  ctx.fillStyle = gi % 2 === 0 ? "#3a5a80" : "#2a4060";
+  ctx.font = "8px 'JetBrains Mono',monospace"; ctx.textAlign = "right";
   ctx.fillText("$" + v.toFixed(2), pL - 4, y + 3);
 }
 ctx.setLineDash([]);
 
-// x labels
-const step = Math.max(1, Math.floor(bars.length / 7));
+// vertical gridlines
+const step = Math.max(1, Math.floor(n / 9));
 bars.forEach(function(b, i) {
-  if (i % step !== 0 && i !== bars.length - 1) return;
-  const dd = new Date(b.t);
-  const lbl = bars.length <= 400
+  if (i % step !== 0 && i !== n - 1) return;
+  const x = px(i);
+  ctx.strokeStyle = "#09121e"; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(x, pT); ctx.lineTo(x, pT + priceH); ctx.stroke();
+});
+
+// EMA overlays
+if (showEmas && n >= 10) {
+  const ema9  = computeEma(closes, 9);
+  const ema21 = computeEma(closes, 21);
+  const ema50 = computeEma(closes, 50);
+  const emaData = [
+    { data: ema9,  col: "#e879f9cc", lw: 1,   dash: [] as number[]    },
+    { data: ema21, col: "#fbbf24cc", lw: 1,   dash: []                },
+    { data: ema50, col: "#60a5facc", lw: 1.5, dash: [5, 3] as number[]},
+  ];
+  emaData.forEach(function(el) {
+    if (el.data.length < 2) return;
+    ctx.beginPath(); ctx.setLineDash(el.dash);
+    el.data.forEach(function(v, i) {
+      const y = py(v);
+      if (i === 0) ctx.moveTo(px(i), y); else ctx.lineTo(px(i), y);
+    });
+    ctx.strokeStyle = el.col; ctx.lineWidth = el.lw; ctx.stroke();
+    ctx.setLineDash([]);
+  });
+  // legend
+  const legend = [["EMA9","#e879f9"], ["EMA21","#fbbf24"], ["EMA50","#60a5fa"]];
+  legend.forEach(function(item, li) {
+    const lx = pL + 8 + li * 70;
+    ctx.fillStyle = item[1]; ctx.fillRect(lx, pT + 4, 18, 2);
+    ctx.fillStyle = item[1]; ctx.font = "7px 'JetBrains Mono',monospace"; ctx.textAlign = "left";
+    ctx.fillText(item[0], lx + 22, pT + 8);
+  });
+}
+
+// price: candlesticks if < 300 bars, else area line
+const useCandlesticks = n <= 300;
+if (!useCandlesticks) {
+  const grd = ctx.createLinearGradient(0, pT, 0, pT + priceH);
+  grd.addColorStop(0, color + "30"); grd.addColorStop(1, color + "00");
+  ctx.beginPath(); ctx.moveTo(px(0), pT + priceH);
+  bars.forEach(function(b, i) { ctx.lineTo(px(i), py(b.c)); });
+  ctx.lineTo(px(n - 1), pT + priceH); ctx.closePath();
+  ctx.fillStyle = grd; ctx.fill();
+  ctx.beginPath();
+  bars.forEach(function(b, i) {
+    if (i === 0) ctx.moveTo(px(0), py(b.c)); else ctx.lineTo(px(i), py(b.c));
+  });
+  ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.stroke();
+} else {
+  const bw = Math.max(1.5, Math.min(12, (cw / n) * 0.72));
+  bars.forEach(function(b, i) {
+    const x = px(i);
+    const isUp = b.o != null ? b.c >= b.o : (i === 0 || b.c >= bars[i - 1].c);
+    const bc   = isUp ? "#00c870" : "#ff3050";
+    const oY   = py(b.o != null ? b.o : b.c);
+    const cY   = py(b.c);
+    const hY   = py(b.h || b.c);
+    const lY   = py(b.l || b.c);
+    // wick
+    ctx.strokeStyle = bc + "cc"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, hY); ctx.lineTo(x, lY); ctx.stroke();
+    // body
+    const bTop = Math.min(oY, cY);
+    const bH   = Math.max(1.5, Math.abs(cY - oY));
+    ctx.fillStyle = bc;
+    ctx.fillRect(x - bw / 2, bTop, bw, bH);
+    // outline on up (hollow feel)
+    if (isUp && bw >= 4) {
+      ctx.strokeStyle = bc + "80"; ctx.lineWidth = 0.5;
+      ctx.strokeRect(x - bw / 2, bTop, bw, bH);
+    }
+  });
+}
+
+// last price line
+const lastP = bars[n - 1].c;
+const lpY   = py(lastP);
+ctx.strokeStyle = color + "55"; ctx.lineWidth = 1; ctx.setLineDash([3, 4]);
+ctx.beginPath(); ctx.moveTo(pL, lpY); ctx.lineTo(W - pR, lpY); ctx.stroke();
+ctx.setLineDash([]);
+ctx.fillStyle = color + "cc"; ctx.font = "bold 8px 'JetBrains Mono',monospace"; ctx.textAlign = "left";
+ctx.fillText("$" + lastP.toFixed(2), W - pR + 2, lpY + 3);
+
+// volume histogram
+const maxVol = Math.max.apply(null, vols) || 1;
+const volY0  = pT + priceH + gap;
+const volY1  = volY0 + volH;
+ctx.strokeStyle = "#0a1526"; ctx.lineWidth = 1;
+ctx.beginPath(); ctx.moveTo(pL, volY0); ctx.lineTo(W - pR, volY0); ctx.stroke();
+ctx.fillStyle = "#2a4060"; ctx.font = "7px 'JetBrains Mono',monospace"; ctx.textAlign = "right";
+ctx.fillText("VOL", pL - 4, volY0 + 10);
+
+bars.forEach(function(b, i) {
+  const x   = px(i);
+  const bw2 = Math.max(1, Math.min(12, (cw / n) * 0.75));
+  const vh  = ((b.v || 0) / maxVol) * volH;
+  const isUp = b.o != null ? b.c >= b.o : (i === 0 || b.c >= bars[i - 1].c);
+  ctx.fillStyle = isUp ? "#00c87044" : "#ff305044";
+  ctx.fillRect(x - bw2 / 2, volY1 - vh, bw2, vh);
+});
+// vol labels
+const volMid = maxVol / 2;
+ctx.fillStyle = "#2a4060"; ctx.font = "7px 'JetBrains Mono',monospace"; ctx.textAlign = "right";
+ctx.fillText((maxVol >= 1e6 ? (maxVol / 1e6).toFixed(1) + "M" : (maxVol / 1e3).toFixed(0) + "K"), pL - 4, volY1);
+ctx.fillText((volMid >= 1e6 ? (volMid / 1e6).toFixed(1) + "M" : (volMid / 1e3).toFixed(0) + "K"), pL - 4, volY0 + volH / 2 + 3);
+
+// x-axis labels
+ctx.textAlign = "center";
+bars.forEach(function(b, i) {
+  if (i % step !== 0 && i !== n - 1) return;
+  const dd  = new Date(b.t);
+  const lbl = n <= 400
     ? dd.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false })
     : dd.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-  ctx.fillStyle = "#1e3060"; ctx.font = "8px 'JetBrains Mono',monospace"; ctx.textAlign = "center";
+  ctx.fillStyle = "#2a4070"; ctx.font = "8px 'JetBrains Mono',monospace";
   ctx.fillText(lbl, px(i), height - pB + 14);
 });
 
-// gradient fill
-const grd = ctx.createLinearGradient(0, pT, 0, pT + ch);
-grd.addColorStop(0, color + "44"); grd.addColorStop(1, color + "00");
-ctx.beginPath(); ctx.moveTo(px(0), pT + ch);
-bars.forEach(function(b, i) { ctx.lineTo(px(i), py(b.c)); });
-ctx.lineTo(px(bars.length - 1), pT + ch); ctx.closePath();
-ctx.fillStyle = grd; ctx.fill();
-
-// price line
-ctx.beginPath();
-bars.forEach(function(b, i) {
-  if (i === 0) ctx.moveTo(px(0), py(b.c)); else ctx.lineTo(px(i), py(b.c));
-});
-ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.stroke();
-
-// crosshair + tooltip
+// crosshair + OHLC tooltip
 if (hov !== null && bars[hov]) {
-  const hx = px(hov), hy = py(bars[hov].c);
-  ctx.strokeStyle = "rgba(255,255,255,0.15)"; ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
-  ctx.beginPath(); ctx.moveTo(hx, pT); ctx.lineTo(hx, pT + ch); ctx.stroke();
+  const b  = bars[hov];
+  const hx = px(hov);
+  const hy = py(b.c);
+  ctx.strokeStyle = "rgba(255,255,255,0.08)"; ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
+  ctx.beginPath(); ctx.moveTo(hx, pT); ctx.lineTo(hx, pT + priceH); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(pL, hy); ctx.lineTo(W - pR, hy); ctx.stroke();
   ctx.setLineDash([]);
-  ctx.beginPath(); ctx.arc(hx, hy, 5, 0, Math.PI * 2);
+  ctx.beginPath(); ctx.arc(hx, hy, 4, 0, Math.PI * 2);
   ctx.fillStyle = color; ctx.fill();
-  ctx.strokeStyle = "rgba(255,255,255,0.3)"; ctx.lineWidth = 1.5; ctx.stroke();
-  const b = bars[hov];
-  const dd2 = new Date(b.t);
-  const lbl2 = bars.length <= 400
+  ctx.strokeStyle = "rgba(255,255,255,0.4)"; ctx.lineWidth = 1; ctx.stroke();
+
+  const dd2  = new Date(b.t);
+  const timeLbl = n <= 400
     ? dd2.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false })
     : dd2.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-  const lines = [lbl2, "$" + b.c.toFixed(2)];
-  if (b.h && b.l) lines.push("H:$" + b.h.toFixed(2) + "  L:$" + b.l.toFixed(2));
+  const isUp  = b.o != null ? b.c >= b.o : true;
+  const pctS  = b.o != null ? " " + (b.c >= b.o ? "▲" : "▼") + " " + Math.abs((b.c - b.o) / b.o * 100).toFixed(2) + "%" : "";
+  const volS  = (b.v || 0) >= 1e6 ? ((b.v || 0) / 1e6).toFixed(2) + "M" : ((b.v || 0) / 1e3).toFixed(0) + "K";
+  const lines = [
+    timeLbl,
+    "O: $" + (b.o != null ? b.o.toFixed(2) : "—") + "  C: $" + b.c.toFixed(2) + pctS,
+    "H: $" + (b.h || b.c).toFixed(2) + "  L: $" + (b.l || b.c).toFixed(2),
+    "Volume: " + volS,
+  ];
   ctx.font = "bold 10px 'JetBrains Mono',monospace";
   const tw = Math.max.apply(null, lines.map(function(l) { return ctx.measureText(l).width; }));
-  let tx = hx + 12, ty = hy - 36;
-  if (tx + tw + 18 > W) tx = hx - tw - 26;
-  if (ty < pT) ty = pT + 4;
-  ctx.fillStyle = "rgba(10,20,40,0.95)"; ctx.strokeStyle = color + "60"; ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.rect(tx - 4, ty - 4, tw + 18, lines.length * 16 + 10);
-  ctx.fill(); ctx.stroke();
-  ctx.fillStyle = "#ffffff";
-  lines.forEach(function(l, li) { ctx.fillText(l, tx + 5, ty + 13 + li * 16); });
+  let tx = hx + 14, ty = hy - 68;
+  if (tx + tw + 22 > W) tx = hx - tw - 30;
+  if (ty < pT + 4) ty = pT + 4;
+  ctx.fillStyle = "rgba(2,8,18,0.97)"; ctx.strokeStyle = color + "70"; ctx.lineWidth = 1;
+  const boxH = lines.length * 18 + 14;
+  ctx.beginPath(); ctx.roundRect(tx - 6, ty - 4, tw + 22, boxH, 4); ctx.fill(); ctx.stroke();
+  lines.forEach(function(l, li) {
+    const lc = li === 0 ? "#60a5fa" : li === 1 ? (isUp ? "#00ff88" : "#ff3355") : "#aac4e8";
+    ctx.fillStyle = lc; ctx.fillText(l, tx + 5, ty + 14 + li * 18);
+  });
+
+  // volume crosshair dot
+  const vh = ((b.v || 0) / maxVol) * volH;
+  ctx.beginPath(); ctx.arc(hx, volY1 - vh, 3, 0, Math.PI * 2);
+  ctx.fillStyle = isUp ? "#00c870" : "#ff3050"; ctx.fill();
 }
-}, [bars, color, height, hov]);
+
+}, [bars, color, height, hov, showEmas]);
 
 function onMouseMove(e: React.MouseEvent<HTMLCanvasElement>) {
 const cv = ref.current;
 if (!cv || bars.length < 2) return;
 const rect = cv.getBoundingClientRect();
 const mx = (e.clientX - rect.left) * (cv.width / rect.width);
-const pL = 62, pR = 14, cw = cv.width - pL - pR;
+const pL = 72, pR = 8, cw = cv.width - pL - pR;
 const idx = Math.round(((mx - pL) / cw) * (bars.length - 1));
 setHov(Math.max(0, Math.min(bars.length - 1, idx)));
 }
 
 return (
-<div style={{ position: "relative", background: "#04070f", borderRadius: 3 }}>
+<div style={{ position: "relative", background: "#020509", borderRadius: 4 }}>
 <canvas
 ref={ref}
 style={{ display: "block", width: "100%", cursor: "crosshair", height: height + "px" }}
@@ -576,6 +722,10 @@ const [chartRange,   setChartRange]   = useState("1D");
 const [chartBars,    setChartBars]    = useState<Record<string, any>>({});
 const [tickerNews,   setTickerNews]   = useState<Record<string, any[]>>({});
 const [newsLoading,  setNewsLoading]  = useState<Record<string, boolean>>({});
+const [aiTestInput,  setAiTestInput]  = useState("");
+const [aiTestReply,  setAiTestReply]  = useState("");
+const [aiTestBusy,   setAiTestBusy]   = useState(false);
+const [aiTestTicker, setAiTestTicker] = useState("NVDA");
 const [chartLoading, setChartLoading] = useState<Record<string, boolean>>({});
 const [sysLog,       setSysLog]       = useState<any[]>([]);
 const [lastQt,       setLastQt]       = useState<string | null>(null);
@@ -1070,7 +1220,7 @@ if (!chartBars[focus] || !chartBars[focus][r]) loadChart(focus, r);
 Loading {chartRange} chart data…
 </div>
 ) : (
-<InteractiveChart bars={bars} color={col} height={260} />
+<InteractiveChart bars={bars} color={col} height={340} showEmas={true} />
 )}
 <div style={{ fontSize: "8px", color: "#1e3a60", marginTop: 5 }}>Hover to inspect price  |  Click range to switch  |  Source: Yahoo Finance</div>
 </div>
@@ -1225,6 +1375,96 @@ return (
 );
 }
 
+// ── AI Test tab ──────────────────────────────────────────────────────
+function AiTestTab() {
+const q = quotes[aiTestTicker];
+const PRESETS = [
+  { label: "Analyze",   prompt: "Analyze " + aiTestTicker + " as a trade candidate. Current price: $" + (q ? q.c.toFixed(2) : "unknown") + ". Give a concise technical and fundamental assessment, key risks, and your conviction rating 1-10." },
+  { label: "Bull case", prompt: "Build the strongest bull case for buying " + aiTestTicker + " right now. Include price targets, catalysts, and time horizon." },
+  { label: "Bear case", prompt: "Build the strongest bear case against " + aiTestTicker + ". What could cause a 20%+ decline? Be specific about risks and triggers." },
+  { label: "Entry?",    prompt: "Should I buy " + aiTestTicker + " today at $" + (q ? q.c.toFixed(2) : "current price") + "? Give me a direct recommendation with entry price, stop loss, and target. Be decisive." },
+];
+async function runTest(prompt: string) {
+  setAiTestBusy(true);
+  setAiTestReply("");
+  try {
+    const sys = "You are AXIOM, an elite quantitative trading AI. Be direct, specific, and data-driven. Format your response clearly with sections. Keep it under 300 words.";
+    const r = await fetch("/api/claude", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ system: sys, user: prompt, maxTok: 700 }) });
+    const d = await r.json();
+    setAiTestReply(d.error ? "Error: " + d.error : d.text || "No response");
+  } catch (e: any) {
+    setAiTestReply("Error: " + e.message);
+  }
+  setAiTestBusy(false);
+}
+function handleSubmit() {
+  const p = aiTestInput.trim();
+  if (!p) return;
+  runTest(p);
+}
+return (
+<div>
+<div style={Object.assign({}, S.card(), { marginBottom: 8 })}>
+<div style={{ fontSize: "7px", letterSpacing: "3px", color: "#e879f9", marginBottom: 10 }}>CLAUDE AI DIRECT TEST</div>
+<div style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 10, flexWrap: "wrap" }}>
+<div style={{ fontSize: "8px", color: "#1e3a60", marginRight: 4 }}>TICKER:</div>
+{TICKERS.slice(0, 12).map(function(t) {
+return (
+<button key={t} style={Object.assign({}, S.tab(aiTestTicker === t), { padding: "4px 8px", fontSize: "7px" })} onClick={function() { setAiTestTicker(t); }}>
+{t}{quotes[t] ? <span style={{ color: quotes[t].dp >= 0 ? "#00ff88" : "#ff3355" }}> {quotes[t].dp >= 0 ? "+" : ""}{quotes[t].dp}%</span> : ""}
+</button>
+);
+})}
+</div>
+<div style={{ fontSize: "8px", color: "#1e3a60", marginBottom: 6 }}>QUICK ANALYSIS:</div>
+<div style={{ display: "flex", gap: 6, marginBottom: 14, flexWrap: "wrap" }}>
+{PRESETS.map(function(p) {
+return (
+<button key={p.label} style={Object.assign({}, S.btn("p"), { fontSize: "8px", padding: "6px 14px", opacity: aiTestBusy ? 0.5 : 1 })} disabled={aiTestBusy} onClick={function() { setAiTestInput(p.prompt); runTest(p.prompt); }}>
+{p.label}
+</button>
+);
+})}
+</div>
+<div style={{ fontSize: "8px", color: "#1e3a60", marginBottom: 6 }}>CUSTOM PROMPT:</div>
+<div style={{ display: "flex", gap: 6 }}>
+<textarea
+value={aiTestInput}
+onChange={function(e) { setAiTestInput(e.target.value); }}
+placeholder={"Ask anything about " + aiTestTicker + " or any market topic…"}
+rows={3}
+style={{ flex: 1, background: "#04080f", border: "1px solid #0e1e38", borderRadius: 3, color: "#aac4e8", fontSize: "10px", fontFamily: "'JetBrains Mono',monospace", padding: "8px 10px", resize: "vertical", outline: "none" }}
+onKeyDown={function(e) { if (e.key === "Enter" && e.ctrlKey) handleSubmit(); }}
+/>
+<button style={Object.assign({}, S.btn("p"), { padding: "8px 18px", fontSize: "9px", alignSelf: "flex-end", opacity: aiTestBusy ? 0.5 : 1 })} disabled={aiTestBusy || !aiTestInput.trim()} onClick={handleSubmit}>
+{aiTestBusy ? "…" : "ASK"}
+</button>
+</div>
+<div style={{ fontSize: "7px", color: "#0e2040", marginTop: 4 }}>Ctrl+Enter to send</div>
+</div>
+{(aiTestBusy || aiTestReply) && (
+<div style={Object.assign({}, S.card("#e879f912"), { border: "1px solid #e879f930" })}>
+<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+<div style={{ fontSize: "7px", letterSpacing: "3px", color: "#e879f9" }}>CLAUDE RESPONSE</div>
+{aiTestBusy && <div style={S.dot("#e879f9", true)} />}
+</div>
+{aiTestBusy ? (
+<div style={{ color: "#e879f9", fontSize: "10px", animation: "pulse 1s infinite" }}>Claude is thinking…</div>
+) : (
+<div style={{ fontSize: "11px", color: "#c8ddf0", lineHeight: 1.9, whiteSpace: "pre-wrap" }}>{aiTestReply}</div>
+)}
+</div>
+)}
+{!aiTestBusy && !aiTestReply && (
+<div style={Object.assign({}, S.card(), { textAlign: "center", padding: 32, color: "#1e3a60" })}>
+<div style={{ fontSize: "32px", marginBottom: 10 }}>⚡</div>
+<div style={{ fontSize: "10px", lineHeight: 2 }}>Select a ticker and click a quick analysis preset,<br />or type your own question and click ASK.</div>
+</div>
+)}
+</div>
+);
+}
+
 // ── Render ───────────────────────────────────────────────────────────
 return (
 <div style={S.root}>
@@ -1259,7 +1499,7 @@ return (
 </div>
 </div>
 <div style={S.tabs}>
-{[["live", "LIVE"], ["chart", "CHARTS"], ["trades", "TRADES"], ["log", "LOG"]].map(function(idlabel) {
+{[["live", "LIVE"], ["chart", "CHARTS"], ["trades", "TRADES"], ["log", "LOG"], ["aitest", "AI TEST ⚡"]].map(function(idlabel) {
 return (
 <button key={idlabel[0]} style={S.tab(tab === idlabel[0])} onClick={function() { setTab(idlabel[0]); }}>
 {idlabel[1]}
@@ -1317,6 +1557,7 @@ AI trading decisions: Claude API every 90s
 {tab === "chart"  && <ChartTab />}
 {tab === "trades" && <TradesTab />}
 {tab === "log"    && <LogTab />}
+{tab === "aitest" && <AiTestTab />}
 </div>
 </div>
 </div>
